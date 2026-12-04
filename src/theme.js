@@ -1,5 +1,11 @@
 import { createTheme } from '@mui/material/styles';
 
+// Rótulo sempre no topo dos campos (como no campo de data), para todos os campos ficarem iguais
+const components = {
+  MuiInputLabel: { defaultProps: { shrink: true } },
+  MuiOutlinedInput: { defaultProps: { notched: true } }
+};
+
 export const lightTheme = createTheme({
   palette: {
     mode: 'light',
@@ -11,6 +17,7 @@ export const lightTheme = createTheme({
     }
     // Outras customizações para o tema light
   },
+  components,
   typography: {
     chart: {
       barValueSize: 15,          // tamanho da fonte dos valores nas barras
@@ -33,6 +40,7 @@ export const darkTheme = createTheme({
     }
     // Outras customizações para o tema dark
   },
+  components,
   typography: {
     chart: {
       barValueSize: 15,          // tamanho da fonte dos valores nas barras

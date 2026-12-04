@@ -1,561 +1,802 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  Box, 
-  TextField, 
-  Button, 
-  MenuItem, 
-  Card, 
-  CardContent, 
-  CardActions, 
-  IconButton, 
-  Typography, 
-  Grid, 
-  FormControl, 
-  FormLabel, 
-  RadioGroup, 
-  Radio, 
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Alert,
+  Autocomplete,
+  Box,
+  Button,
+  Checkbox,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogContentText,
+  DialogTitle,
+  Divider,
   FormControlLabel,
-  Snackbar,
+  Grid,
+  InputAdornment,
+  LinearProgress,
+  ListSubheader,
   Menu,
-  Tooltip
+  MenuItem,
+  Paper,
+  Radio,
+  RadioGroup,
+  Snackbar,
+  Stack,
+  TextField,
+  ToggleButton,
+  Typography
 } from '@mui/material';
-import EditIcon from '@mui/icons-material/Edit';
-import ContentCopyIcon from '@mui/icons-material/ContentCopy';
-import FormatStrikethroughIcon from '@mui/icons-material/FormatStrikethrough';
-import api from '../api'; // Importa a instância centralizada
-import { useTheme } from '@mui/material/styles';
+import { alpha } from '@mui/material/styles';
+import SearchIcon from '@mui/icons-material/Search';
+import CheckBoxIcon from '@mui/icons-material/CheckBox';
+import CheckBoxOutlineBlankIcon from '@mui/icons-material/CheckBoxOutlineBlank';
+import api, { mensagemErro } from '../api';
+import VendaCard from '../components/VendaCard';
+import {
+  adicionarAutorizacao,
+  documentoCompleto,
+  formatarDataBR,
+  hojeISO,
+  mascararDocumento,
+  normalizarTexto,
+  proximoNumeroCliente,
+  separarCliente,
+  textoParaCopiar
+} from '../utils/vendas';
+
+const OPCOES_STATUS = [
+  'Vendido por IA',
+  'Vendido Manualmente',
+  'Conf Dados',
+  'Conf Dia/Periodo',
+  'Conf Pagamento',
+  'Trocar depois',
+  'Já Trocou'
+];
+const OPCOES_PAGAMENTO = ['Dinheiro', 'PIX', 'Debito', 'Cartão 1x', 'Cartão 2x', 'Cartão 3x', 'Outro'];
+const OPCOES_LANCAMENTO_PADRAO = ['Lançado no sistema', 'Env para Jessica', 'Env para Bruna', 'Env para Ana', 'Env para outro'];
+const PASSO_PAGINA = 30;
+
+const FORM_INICIAL = {
+  status: '',
+  cliente: '',
+  telefone: '',
+  dia: '',
+  periodo: '',
+  pagamento: '',
+  antecipado: false,
+  end: '',
+  cpf: '',
+  email: '',
+  sem_email: false,
+  pa: '',
+  observacao: ''
+};
+
+// Estilo compacto para os grupos de radio
+const radioGroupSx = {
+  '& .MuiFormControlLabel-root': { mr: 1.5 },
+  '& .MuiFormControlLabel-label': { fontSize: 14, color: 'text.primary' },
+  '& .MuiRadio-root': { p: 0.5 }
+};
+
+// Grupo de opções (radios) com borda e rótulo no mesmo estilo de um TextField "outlined" pequeno,
+// para ficar alinhado aos demais campos da linha
+const CampoOpcoes = ({ rotulo, required, erro, children }) => (
+  <Box
+    component="fieldset"
+    sx={(theme) => ({
+      m: 0,
+      px: 1.25,
+      py: 0,
+      minHeight: 40,
+      display: 'flex',
+      alignItems: 'center',
+      borderRadius: 1,
+      border: '1px solid',
+      borderColor: erro ? theme.palette.error.main : alpha(theme.palette.text.primary, 0.23),
+      '&:hover': { borderColor: erro ? theme.palette.error.main : theme.palette.text.primary }
+    })}
+  >
+    <Box
+      component="legend"
+      sx={{ px: 0.5, ml: -0.5, fontSize: 12, lineHeight: 1, color: erro ? 'error.main' : 'text.secondary' }}
+    >
+      {rotulo}{required ? ' *' : ''}
+    </Box>
+    {children}
+  </Box>
+);
+
+// Filtro de busca local (mesmos campos usados no backend)
+const vendaCorrespondeBusca = (venda, termo) => {
+  if (!termo) return true;
+  const alvo = normalizarTexto(
+    [venda.cliente, venda.telefone, venda.cpf, venda.email, venda.end, venda.observacao,
+    venda.pa, venda.status, venda.pagamento, venda.mensagem, venda.dia].join(' ')
+  );
+  return alvo.includes(normalizarTexto(termo));
+};
 
 const CadastroVendas = () => {
-  const theme = useTheme();
+  // --- Data do formulário / visão do dia
+  const [dataVenda, setDataVenda] = useState(hojeISO());
+  const [vendasDoDia, setVendasDoDia] = useState([]);
+  const [carregandoDia, setCarregandoDia] = useState(false);
 
-  // Preenche a data com a data atual
-  const today = new Date().toISOString().split('T')[0];
-  const [dataVenda, setDataVenda] = useState(today);
-  const initialVendaForm = {
-    status: '',
-    cliente: '',
-    telefone: '',
-    dia: '',
-    periodo: '',
-    pagamento: '',
-    end: '', // Será mapeado para o campo "endereco" no backend
-    cpf: '',
-    email: '',
-    observacao: ''
-  };
+  // --- Visão agrupada (todas as vendas, paginadas)
+  const [modoAgrupado, setModoAgrupado] = useState(false);
+  const [datasDisponiveis, setDatasDisponiveis] = useState([]);
+  const [datasSelecionadas, setDatasSelecionadas] = useState([]);
+  const [dataDe, setDataDe] = useState('');
+  const [dataAte, setDataAte] = useState('');
+  const [limite, setLimite] = useState(PASSO_PAGINA);
+  const [agrupado, setAgrupado] = useState({ items: [], total: 0 });
+  const [carregandoAgrupado, setCarregandoAgrupado] = useState(false);
+  const [versaoAgrupado, setVersaoAgrupado] = useState(0);
 
-  const [vendaForm, setVendaForm] = useState(initialVendaForm);
-  const [sales, setSales] = useState([]);
-  const [editingIndex, setEditingIndex] = useState(null);
-  const [snackbarOpen, setSnackbarOpen] = useState(false);
-  const [groupedView, setGroupedView] = useState(false);
-  // Estados para o menu de seleção das opções do "riscado"
-  const [menuAnchorEl, setMenuAnchorEl] = useState(null);
-  const [activeCardKey, setActiveCardKey] = useState(null);
+  // --- Busca
+  const [busca, setBusca] = useState('');
+  const [buscaAplicada, setBuscaAplicada] = useState('');
 
-  // Busca as vendas do dia selecionado (ou todas em modo agrupado)
+  // --- Formulário
+  const [form, setForm] = useState(FORM_INICIAL);
+  const [editando, setEditando] = useState(null); // venda em edição
+  const [erros, setErros] = useState({});
+  const [enviando, setEnviando] = useState(false);
+  const [duplicado, setDuplicado] = useState(null); // { payload, existente }
+
+  // --- Lançamento / etapas
+  const [opcoesLancamento, setOpcoesLancamento] = useState(OPCOES_LANCAMENTO_PADRAO);
+  const [menu, setMenu] = useState({ anchor: null, venda: null });
+  const [salvandoIds, setSalvandoIds] = useState([]);
+
+  // --- Feedback
+  const [aviso, setAviso] = useState({ msg: '', tipo: 'success', aberto: false });
+  const avisar = useCallback((msg, tipo = 'success') => setAviso({ msg, tipo, aberto: true }), []);
+  const fecharAviso = () => setAviso((prev) => ({ ...prev, aberto: false }));
+
+  // Carrega as opções do menu "Marcar venda como lançada"
   useEffect(() => {
-    if (groupedView) {
-      api.get('/api/vendas')
-        .then(response => setSales(response.data))
-        .catch(error => console.error(error));
-    } else {
-      if (dataVenda) {
-        api.get(`/api/vendas?data=${dataVenda}`)
-          .then(response => setSales(response.data))
-          .catch(error => console.error(error));
-      } else {
-        setSales([]);
-      }
-    }
-  }, [dataVenda, groupedView]);
+    api.get('/api/configuracoes')
+      .then(({ data }) => {
+        if (Array.isArray(data?.opcoes_lancamento) && data.opcoes_lancamento.length) {
+          setOpcoesLancamento(data.opcoes_lancamento);
+        }
+      })
+      .catch((err) => console.error('Erro ao carregar configurações:', err));
+  }, []);
 
-  const handleInputChange = (e) => {
-    const { name, value } = e.target;
-    setVendaForm(prev => ({ ...prev, [name]: value }));
+  // Vendas do dia selecionado (sempre carregadas: usadas na numeração e na checagem de duplicidade)
+  const carregarDia = useCallback((data) => {
+    if (!data) {
+      setVendasDoDia([]);
+      return () => { };
+    }
+    let ativo = true;
+    setCarregandoDia(true);
+    api.get('/api/vendas', { params: { data } })
+      .then(({ data: rows }) => { if (ativo) setVendasDoDia(rows); })
+      .catch((err) => { if (ativo) avisar(mensagemErro(err, 'Erro ao carregar as vendas do dia.'), 'error'); })
+      .finally(() => { if (ativo) setCarregandoDia(false); });
+    return () => { ativo = false; };
+  }, [avisar]);
+
+  useEffect(() => carregarDia(dataVenda), [dataVenda, carregarDia]);
+
+  // Aplica a busca com um pequeno atraso para não consultar o servidor a cada tecla
+  useEffect(() => {
+    const t = setTimeout(() => setBuscaAplicada(busca.trim()), 300);
+    return () => clearTimeout(t);
+  }, [busca]);
+
+  // Datas disponíveis para o filtro da visão agrupada
+  const carregarDatas = useCallback(() => {
+    api.get('/api/vendas/datas')
+      .then(({ data }) => setDatasDisponiveis(data))
+      .catch((err) => console.error('Erro ao carregar datas:', err));
+  }, []);
+
+  useEffect(() => {
+    if (modoAgrupado) carregarDatas();
+  }, [modoAgrupado, versaoAgrupado, carregarDatas]);
+
+  // Visão agrupada paginada
+  useEffect(() => {
+    if (!modoAgrupado) return undefined;
+    let ativo = true;
+    setCarregandoAgrupado(true);
+    const params = { limit: limite, offset: 0 };
+    if (datasSelecionadas.length) params.datas = datasSelecionadas.join(',');
+    if (dataDe) params.de = dataDe;
+    if (dataAte) params.ate = dataAte;
+    if (buscaAplicada) params.busca = buscaAplicada;
+    api.get('/api/vendas', { params })
+      .then(({ data }) => { if (ativo) setAgrupado({ items: data.items, total: data.total }); })
+      .catch((err) => { if (ativo) avisar(mensagemErro(err, 'Erro ao carregar as vendas.'), 'error'); })
+      .finally(() => { if (ativo) setCarregandoAgrupado(false); });
+    return () => { ativo = false; };
+  }, [modoAgrupado, limite, datasSelecionadas, dataDe, dataAte, buscaAplicada, versaoAgrupado, avisar]);
+
+  // Volta para a primeira página quando os filtros mudam
+  useEffect(() => {
+    setLimite(PASSO_PAGINA);
+  }, [datasSelecionadas, dataDe, dataAte, buscaAplicada]);
+
+  // Atualiza uma venda em todas as listas locais com o registro devolvido pelo servidor
+  const substituirVenda = useCallback((venda) => {
+    setVendasDoDia((prev) => prev.map((v) => (v.id === venda.id ? venda : v)));
+    setAgrupado((prev) => ({ ...prev, items: prev.items.map((v) => (v.id === venda.id ? venda : v)) }));
+  }, []);
+
+  const marcarSalvando = (id, ativo) =>
+    setSalvandoIds((prev) => (ativo ? [...prev, id] : prev.filter((x) => x !== id)));
+
+  // ------------------------------------------------------------------------
+  // Formulário
+  // ------------------------------------------------------------------------
+
+  const handleChange = (e) => {
+    const { name, value, type, checked } = e.target;
+    setForm((prev) => ({ ...prev, [name]: type === 'checkbox' ? checked : value }));
+    if (erros[name]) setErros((prev) => ({ ...prev, [name]: undefined }));
   };
 
-  // Formata o campo "Dia": converte "2302" para "23/02"
+  // "2302" -> "23/02"
   const handleDiaBlur = () => {
-    if (vendaForm.dia && vendaForm.dia.length === 4 && !vendaForm.dia.includes('/')) {
-      const formatted = vendaForm.dia.slice(0, 2) + '/' + vendaForm.dia.slice(2);
-      setVendaForm(prev => ({ ...prev, dia: formatted }));
-    }
+    const d = form.dia.trim();
+    if (/^\d{4}$/.test(d)) setForm((prev) => ({ ...prev, dia: `${d.slice(0, 2)}/${d.slice(2)}` }));
   };
 
-  // Cadastra ou atualiza a venda. Note que os campos "riscado" e "mensagem" são definidos:
-  // em nova venda, ambos são zerados; em edição, o valor atual é mantido.
-  const handleAddOrUpdateVenda = (e) => {
-    e.preventDefault();
-    if (!dataVenda) {
-      alert("Selecione a data da venda primeiro.");
+  // Mascara o CPF assim que o campo perde o foco, para o usuário ver o que será salvo
+  const handleCpfBlur = () => {
+    if (!form.cpf) return;
+    if (!documentoCompleto(form.cpf)) {
+      setErros((prev) => ({ ...prev, cpf: 'CPF/CNPJ incompleto (11 ou 14 dígitos).' }));
       return;
     }
-    if (editingIndex !== null) {
-      const updatedVenda = {
-        ...vendaForm,
-        cliente: `Cliente ${editingIndex + 1}: ${vendaForm.cliente}`,
-        riscado: sales[editingIndex].riscado || 0,
-        mensagem: sales[editingIndex].mensagem || null
-      };
-      api.put(`/api/vendas/${vendaForm.id}`, { ...updatedVenda, data_venda: dataVenda })
-        .then(response => {
-          const updatedSales = sales.map((sale, index) =>
-            index === editingIndex ? updatedVenda : sale
-          );
-          setSales(updatedSales);
-        })
-        .catch(error => console.error(error));
-      setEditingIndex(null);
-    } else {
-      const novaVenda = {
-        ...vendaForm,
-        cliente: `Cliente ${sales.length + 1}: ${vendaForm.cliente}`,
-        riscado: 0,
-        mensagem: null
-      };
-      api.post('/api/vendas', { ...novaVenda, data_venda: dataVenda })
-        .then(response => {
-          novaVenda.id = response.data.id;
-          setSales(prev => [...prev, novaVenda]);
-        })
-        .catch(error => console.error(error));
-    }
-    setVendaForm(initialVendaForm);
+    setForm((prev) => ({ ...prev, cpf: mascararDocumento(prev.cpf) }));
   };
 
-  const handleEditVenda = (index) => {
-    let selectedVenda = sales[index];
-    let nomeCliente = selectedVenda.cliente;
-    const prefixo = `Cliente ${index + 1}: `;
-    if (nomeCliente.startsWith(prefixo)) {
-      nomeCliente = nomeCliente.slice(prefixo.length);
-    }
-    setVendaForm({ ...selectedVenda, cliente: nomeCliente });
-    setEditingIndex(index);
+  const handleSemEmail = (e) => {
+    const { checked } = e.target;
+    setForm((prev) => ({ ...prev, sem_email: checked, email: checked ? '' : prev.email }));
+    setErros((prev) => ({ ...prev, email: undefined }));
   };
 
-  // Ao clicar no botão de "riscado", se a venda já estiver marcada, remove o efeito;
-  // caso contrário, abre um menu para que o usuário selecione a mensagem.
-  const handleToggleStyle = (key, event) => {
-    const sale = sales.find(s => s.id === key);
-    if (sale && sale.riscado) {
-      // Desmarcar: atualiza o registro no backend para remover o toggle
-      api.put(`/api/vendas/${sale.id}`, { ...sale, riscado: 0, mensagem: null })
-        .then(response => {
-          const updatedSales = sales.map(s => s.id === sale.id ? { ...s, riscado: 0, mensagem: null } : s);
-          setSales(updatedSales);
-        })
-        .catch(error => console.error(error));
-    } else {
-      // Abrir o menu para selecionar a mensagem
-      setActiveCardKey(key);
-      setMenuAnchorEl(event.currentTarget);
+  const limparFormulario = () => {
+    setForm(FORM_INICIAL);
+    setEditando(null);
+    setErros({});
+  };
+
+  const validar = () => {
+    const novos = {};
+    if (!documentoCompleto(form.cpf)) novos.cpf = 'CPF/CNPJ incompleto (11 ou 14 dígitos).';
+    if (!form.sem_email && !form.email.trim()) novos.email = 'Informe o e-mail ou marque "Não informado".';
+    if (!form.periodo) novos.periodo = 'Selecione o período.';
+    if (!form.pagamento) novos.pagamento = 'Selecione a forma de pagamento.';
+    setErros(novos);
+    return Object.keys(novos).length === 0;
+  };
+
+  const montarPayload = () => {
+    const nome = form.cliente.replace(/\s+/g, ' ').trim();
+    const numero = editando
+      ? separarCliente(editando.cliente).numero || proximoNumeroCliente(vendasDoDia)
+      : proximoNumeroCliente(vendasDoDia);
+    return {
+      status: form.status,
+      cliente: `Cliente ${numero}: ${nome}`,
+      telefone: form.telefone.trim(),
+      dia: form.dia.trim(),
+      periodo: form.periodo,
+      pagamento: form.pagamento,
+      antecipado: form.antecipado,
+      end: form.end.trim(),
+      cpf: mascararDocumento(form.cpf),
+      email: form.sem_email ? '' : form.email.trim(),
+      sem_email: form.sem_email,
+      pa: form.pa.trim(),
+      observacao: adicionarAutorizacao(form.observacao, nome),
+      // Na edição a venda continua na data original dela
+      data_venda: editando ? editando.data_venda : dataVenda
+    };
+  };
+
+  const salvar = async (payload) => {
+    setEnviando(true);
+    try {
+      if (editando) {
+        const { data: venda } = await api.put(`/api/vendas/${editando.id}`, payload);
+        substituirVenda(venda);
+        avisar('Venda atualizada.');
+      } else {
+        const { data: venda } = await api.post('/api/vendas', payload);
+        if (venda.data_venda === dataVenda) setVendasDoDia((prev) => [...prev, venda]);
+        if (modoAgrupado) setVersaoAgrupado((v) => v + 1);
+        avisar('Venda cadastrada.');
+      }
+      limparFormulario();
+    } catch (err) {
+      avisar(mensagemErro(err, 'Erro ao salvar a venda.'), 'error');
+    } finally {
+      setEnviando(false);
     }
   };
 
-  // Trata a seleção de uma opção do menu, atualizando o registro no backend
-  const handleSelectOption = (option) => {
-    if (activeCardKey != null) {
-      const sale = sales.find(s => s.id === activeCardKey);
-      if (sale) {
-        api.put(`/api/vendas/${sale.id}`, { ...sale, riscado: 1, mensagem: option })
-          .then(response => {
-            const updatedSales = sales.map(s => s.id === sale.id ? { ...s, riscado: 1, mensagem: option } : s);
-            setSales(updatedSales);
-          })
-          .catch(error => console.error(error));
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (enviando) return;
+    if (!dataVenda) {
+      avisar('Selecione a data da venda primeiro.', 'warning');
+      return;
+    }
+    if (!validar()) return;
+
+    const payload = montarPayload();
+
+    // Avisa se o mesmo cliente já foi cadastrado no dia
+    if (!editando) {
+      const nomeNovo = normalizarTexto(form.cliente);
+      const existente = vendasDoDia.find((v) => normalizarTexto(separarCliente(v.cliente).nome) === nomeNovo);
+      if (existente) {
+        setDuplicado({ payload, existente });
+        return;
       }
     }
-    setMenuAnchorEl(null);
-    setActiveCardKey(null);
+    salvar(payload);
   };
 
-  const handleMenuClose = () => {
-    setMenuAnchorEl(null);
-    setActiveCardKey(null);
+  const confirmarDuplicado = () => {
+    const { payload } = duplicado;
+    setDuplicado(null);
+    salvar(payload);
   };
 
-  const handleCopyVenda = (venda) => {
-    const vendaText = 
-`Status: ${venda.status}
-${venda.cliente}
-Telefone: ${venda.telefone}
-Dia: ${venda.dia}
-Periodo: ${venda.periodo}
-Pagamento: ${venda.pagamento}
-End: ${venda.end}
-CPF: ${venda.cpf}
-E-mail: ${venda.email}
-${venda.observacao ? 'Observação: ' + venda.observacao : ''}`;
-    navigator.clipboard.writeText(vendaText)
-      .then(() => setSnackbarOpen(true))
-      .catch(err => console.error("Erro ao copiar:", err));
-  };
+  const handleEditar = useCallback((venda) => {
+    setEditando(venda);
+    setErros({});
+    setForm({
+      ...FORM_INICIAL,
+      status: venda.status || '',
+      cliente: separarCliente(venda.cliente).nome,
+      telefone: venda.telefone || '',
+      dia: venda.dia || '',
+      periodo: venda.periodo || '',
+      pagamento: venda.pagamento || '',
+      antecipado: !!venda.antecipado,
+      end: venda.end || '',
+      cpf: venda.cpf || '',
+      email: venda.email || '',
+      sem_email: !!venda.sem_email,
+      pa: venda.pa || '',
+      observacao: venda.observacao || ''
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
 
-  // Agrupa as vendas pelo campo "data_venda"
-  const getGroupedSales = () => {
-    return sales.reduce((groups, sale) => {
-      const data = sale.data_venda;
-      if (!groups[data]) groups[data] = [];
-      groups[data].push(sale);
-      return groups;
-    }, {});
-  };
+  // ------------------------------------------------------------------------
+  // Etapas (lançada / pagamento validado / comprovante)
+  // ------------------------------------------------------------------------
 
-  // Exemplo de uso do theme para decorar o cabeçalho do componente:
-  const headerSx = {
-    color: theme.palette.text.primary,
-    mb: 2
-  };
-
-  const handleRiscarVenda = async (venda) => {
+  const alterarEtapa = useCallback(async (venda, etapa, valor, mensagem) => {
+    marcarSalvando(venda.id, true);
     try {
-      const vendaAtualizada = {
-        ...venda,
-        riscado: venda.riscado ? 0 : 1
-      };
-
-      // Envia a atualização para o backend
-      await api.put(`/api/vendas/${venda.id}`, vendaAtualizada);
-      
-      // Atualiza o estado local
-      setSales(sales.map(v => 
-        v.id === venda.id ? vendaAtualizada : v
-      ));
-      
-      console.log('Venda atualizada com sucesso:', vendaAtualizada);
-    } catch (error) {
-      console.error('Erro ao atualizar venda:', error);
-      alert('Erro ao marcar/desmarcar venda como lançada');
+      const { data } = await api.patch(`/api/vendas/${venda.id}/etapa`, { etapa, valor, mensagem });
+      substituirVenda(data);
+    } catch (err) {
+      avisar(mensagemErro(err, 'Erro ao atualizar a etapa da venda.'), 'error');
+    } finally {
+      marcarSalvando(venda.id, false);
     }
+  }, [avisar, substituirVenda]);
+
+  const abrirMenuLancamento = useCallback((venda, anchor) => setMenu({ anchor, venda }), []);
+  const fecharMenu = () => setMenu({ anchor: null, venda: null });
+
+  const selecionarOpcao = (opcao) => {
+    const { venda } = menu;
+    fecharMenu();
+    if (venda) alterarEtapa(venda, 'lancado', true, opcao);
   };
+
+  const desmarcarLancada = () => {
+    const { venda } = menu;
+    fecharMenu();
+    if (venda) alterarEtapa(venda, 'lancado', false);
+  };
+
+  const handleCopiar = useCallback((venda) => {
+    navigator.clipboard.writeText(textoParaCopiar(venda))
+      .then(() => avisar('Dados copiados para a área de transferência!'))
+      .catch(() => avisar('Não foi possível copiar os dados.', 'error'));
+  }, [avisar]);
+
+  // ------------------------------------------------------------------------
+  // Listas exibidas
+  // ------------------------------------------------------------------------
+
+  const vendasDoDiaFiltradas = useMemo(
+    () => vendasDoDia.filter((v) => vendaCorrespondeBusca(v, busca.trim())),
+    [vendasDoDia, busca]
+  );
+
+  // Agrupa preservando a ordem do servidor (datas e vendas mais recentes primeiro)
+  const grupos = useMemo(() => {
+    const mapa = new Map();
+    agrupado.items.forEach((v) => {
+      if (!mapa.has(v.data_venda)) mapa.set(v.data_venda, []);
+      mapa.get(v.data_venda).push(v);
+    });
+    return [...mapa.entries()];
+  }, [agrupado.items]);
+
+  const proximoNumero = editando
+    ? separarCliente(editando.cliente).numero
+    : proximoNumeroCliente(vendasDoDia);
+
+  const renderCard = (venda) => (
+    <VendaCard
+      key={venda.id}
+      venda={venda}
+      salvando={salvandoIds.includes(venda.id)}
+      onEditar={handleEditar}
+      onMarcarLancada={abrirMenuLancamento}
+      onToggleEtapa={alterarEtapa}
+      onCopiar={handleCopiar}
+    />
+  );
+
+  const carregando = modoAgrupado ? carregandoAgrupado : carregandoDia;
 
   return (
-    <Box sx={{ maxWidth: 800, margin: 'auto', padding: '2rem' }}>
-      <Typography variant="h6" sx={headerSx}>
-        Vendas do dia: {dataVenda}
+    <Box sx={{ maxWidth: 1100, mx: 'auto', px: 2, py: 2 }}>
+      <Typography variant="h6" color="text.primary" sx={{ mb: 1.5 }}>
+        Vendas do dia: {formatarDataBR(dataVenda)}
       </Typography>
-      
-      {/* Campo de data já preenchido com a data atual */}
-      {!groupedView && (
-        <TextField
-          label="Data da Venda"
-          type="date"
-          value={dataVenda}
-          onChange={(e) => setDataVenda(e.target.value)}
-          InputLabelProps={{
-            shrink: true,
-            style: { color: theme.palette.text.primary }
-          }}
-          InputProps={{
-            style: { color: theme.palette.text.primary }
-          }}
-          fullWidth
-          margin="normal"
-          sx={{ fontSize: '14px' }}
-        />
-      )}
 
-      <form onSubmit={handleAddOrUpdateVenda}>
-        <Grid container spacing={2}>
-          <Grid item xs={12} sm={6}>
-            {/* <label htmlFor="telefone">Telefone</label> */}
+      {/* ------------------------------ Formulário ------------------------------ */}
+      <Paper variant="outlined" component="form" onSubmit={handleSubmit} sx={{ p: 1.5 }}>
+        {editando && (
+          <Alert severity="info" sx={{ mb: 1.5, py: 0 }}>
+            Editando {editando.cliente} de {formatarDataBR(editando.data_venda)}
+          </Alert>
+        )}
+        <Grid container spacing={1.5}>
+          <Grid item xs={12} sm={4} md={2}>
             <TextField
-              id="cliente"
-              label={editingIndex !== null ? `Cliente ${editingIndex + 1}` : `Cliente ${sales.length + 1}`}
-              name="cliente"
-              // label="Nome do Cliente"
-              value={vendaForm.cliente}
-              onChange={handleInputChange}
+              label="Data da venda"
+              type="date"
+              size="small"
+              value={dataVenda}
+              onChange={(e) => setDataVenda(e.target.value)}
+              InputLabelProps={{ shrink: true }}
               fullWidth
-              required
-              sx={{ fontSize: '14px' }}
+              disabled={!!editando}
+              helperText={editando ? 'Mantida na edição' : null}
             />
           </Grid>
-          <Grid item xs={12} sm={6}>
+          <Grid item xs={12} sm={8} md={4}>
             <TextField
-              select
-              label="Status"
-              name="status"
-              value={vendaForm.status}
-              onChange={handleInputChange}
+              label={`Cliente ${proximoNumero || ''}`}
+              name="cliente"
+              size="small"
+              value={form.cliente}
+              onChange={handleChange}
               fullWidth
               required
-              sx={{ fontSize: '14px' }}
-            >
-              <MenuItem value="Vendido por IA">Vendido por IA</MenuItem>
-              <MenuItem value="Vendido Manualmente">Vendido Manualmente</MenuItem>
-              <MenuItem value="Conf Dados">Conf Dados</MenuItem>
-              <MenuItem value="Conf Dia/Periodo">Conf Dia/Periodo</MenuItem>
-              <MenuItem value="Conf Pagamento">Conf Pagamento</MenuItem>
-              <MenuItem value="Trocar depois">Trocar depois</MenuItem>
-              <MenuItem value="Já Trocou">Já Trocou</MenuItem>
-            </TextField>
+            />
           </Grid>
-          <Grid item xs={12} sm={6}>
-            {/* <label htm  lFor="telefone">Telefone</label> */}
+          <Grid item xs={12} sm={6} md={3}>
             <TextField
-              id="telefone"
+              label="Telefone"
               name="telefone"
-              value={vendaForm.telefone}
-              onChange={handleInputChange}
+              size="small"
+              value={form.telefone}
+              onChange={handleChange}
               fullWidth
               required
               placeholder="+55..."
-              sx={{ fontSize: '14px' }}
             />
           </Grid>
-          <Grid item xs={12} sm={6}>
+          <Grid item xs={12} sm={6} md={3}>
+            <TextField select label="Status" name="status" size="small" value={form.status} onChange={handleChange} fullWidth required>
+              {OPCOES_STATUS.map((s) => <MenuItem key={s} value={s}>{s}</MenuItem>)}
+            </TextField>
+          </Grid>
+
+          <Grid item xs={12} sm={4} md={2}>
             <TextField
               label="Dia"
               name="dia"
-              value={vendaForm.dia}
-              onChange={handleInputChange}
+              size="small"
+              value={form.dia}
+              onChange={handleChange}
               onBlur={handleDiaBlur}
               fullWidth
               required
               placeholder="Ex: 2302"
-              sx={{ fontSize: '14px' }}
             />
           </Grid>
-          <Grid item xs={12} sm={6}>
-            <FormControl component="fieldset" fullWidth required sx={{ color: 'text.primary' }}>
-              <FormLabel component="legend" sx={{ color: 'text.primary', fontSize: '14px' }}>
-                Período
-              </FormLabel>
-              <RadioGroup row name="periodo" value={vendaForm.periodo} onChange={handleInputChange}>
-                <FormControlLabel 
-                  value="Manhã" 
-                  control={<Radio sx={{ color: 'text.primary' }} />} 
-                  label="Manhã" 
-                  sx={{ color: 'text.primary', fontSize: '14px' }} 
-                />
-                <FormControlLabel 
-                  value="Tarde" 
-                  control={<Radio sx={{ color: 'text.primary' }} />} 
-                  label="Tarde" 
-                  sx={{ color: 'text.primary', fontSize: '14px' }} 
-                />
+          <Grid item xs={12} sm={8} md={3}>
+            <CampoOpcoes rotulo="Período" required erro={erros.periodo}>
+              <RadioGroup row name="periodo" value={form.periodo} onChange={handleChange} sx={radioGroupSx}>
+                {['Manhã', 'Tarde'].map((p) => (
+                  <FormControlLabel key={p} value={p} control={<Radio size="small" />} label={p} />
+                ))}
               </RadioGroup>
-            </FormControl>
+            </CampoOpcoes>
           </Grid>
-          <Grid item xs={12} sm={6}>
-            <FormControl component="fieldset" fullWidth required>
-              <FormLabel component="legend" sx={{ color: 'text.primary', fontSize: '14px' }}>Pagamento</FormLabel>
-              <RadioGroup row name="pagamento" value={vendaForm.pagamento} onChange={handleInputChange}>
-                <FormControlLabel value="Dinheiro" control={<Radio sx={{ color: 'text.primary' }} />} label="Dinheiro" sx={{ color: 'text.primary', fontSize: '14px' }} />
-                <FormControlLabel value="PIX" control={<Radio sx={{ color: 'text.primary' }} />} label="PIX" sx={{ color: 'text.primary', fontSize: '14px' }} />
-                <FormControlLabel value="Debito" control={<Radio sx={{ color: 'text.primary' }} />} label="Debito" sx={{ color: 'text.primary', fontSize: '14px' }} />
-                <FormControlLabel value="Cartão 1x" control={<Radio sx={{ color: 'text.primary' }} />} label="Cartão 1x" sx={{ color: 'text.primary', fontSize: '14px' }} />
-                <FormControlLabel value="Cartão 2x" control={<Radio sx={{ color: 'text.primary' }} />} label="Cartão 2x" sx={{ color: 'text.primary', fontSize: '14px' }} />
-                <FormControlLabel value="Cartão 3x" control={<Radio sx={{ color: 'text.primary' }} />} label="Cartão 3x" sx={{ color: 'text.primary', fontSize: '14px' }} />
-                <FormControlLabel value="Outro" control={<Radio sx={{ color: 'text.primary' }} />} label="Outro" sx={{ color: 'text.primary', fontSize: '14px' }} />
-              </RadioGroup>
-            </FormControl>
-          </Grid>
-          <Grid item xs={12}>
+          <Grid item xs={12} sm={6} md={3}>
             <TextField
-              label="End"
-              name="end"
-              value={vendaForm.end}
-              onChange={handleInputChange}
-              fullWidth
-              required
-              sx={{ fontSize: '14px' }}
-            />
-          </Grid>
-          <Grid item xs={12} sm={6}>
-            <TextField
-              label="CPF"
+              label="CPF/CNPJ"
               name="cpf"
-              value={vendaForm.cpf}
-              onChange={handleInputChange}
+              size="small"
+              value={form.cpf}
+              onChange={handleChange}
+              onBlur={handleCpfBlur}
               fullWidth
               required
-              sx={{ fontSize: '14px' }}
+              error={!!erros.cpf}
+              helperText={erros.cpf || 'Será salvo mascarado: 000.###.###-00'}
             />
           </Grid>
-          <Grid item xs={12} sm={6}>
+          <Grid item xs={12} sm={6} md={4}>
             <TextField
               label="E-mail"
               name="email"
               type="email"
-              value={vendaForm.email}
-              onChange={handleInputChange}
+              size="small"
+              value={form.email}
+              onChange={handleChange}
               fullWidth
-              required
-              sx={{ fontSize: '14px' }}
+              required={!form.sem_email}
+              disabled={form.sem_email}
+              error={!!erros.email}
+              helperText={erros.email}
+              InputProps={{
+                endAdornment: (
+                  <InputAdornment position="end">
+                    <FormControlLabel
+                      sx={{ mr: 0, '& .MuiFormControlLabel-label': { fontSize: 12 } }}
+                      control={<Checkbox size="small" checked={form.sem_email} onChange={handleSemEmail} sx={{ p: 0.5 }} />}
+                      label="Não informado"
+                    />
+                  </InputAdornment>
+                )
+              }}
             />
           </Grid>
-          <Grid item xs={12}>
+
+          <Grid item xs={12} md={7}>
+            <CampoOpcoes rotulo="Pagamento" required erro={erros.pagamento}>
+              <RadioGroup row name="pagamento" value={form.pagamento} onChange={handleChange} sx={radioGroupSx}>
+                {OPCOES_PAGAMENTO.map((p) => (
+                  <FormControlLabel key={p} value={p} control={<Radio size="small" />} label={p} />
+                ))}
+              </RadioGroup>
+            </CampoOpcoes>
+          </Grid>
+          <Grid item xs={12} sm={6} md={2.5}>
+            <ToggleButton
+              value="antecipado"
+              selected={form.antecipado}
+              onChange={() => setForm((prev) => ({ ...prev, antecipado: !prev.antecipado }))}
+              color="warning"
+              size="small"
+              fullWidth
+              sx={{ height: 40, textTransform: 'none', gap: 0.75, lineHeight: 1.2, whiteSpace: 'nowrap' }}
+            >
+              {form.antecipado ? <CheckBoxIcon fontSize="small" /> : <CheckBoxOutlineBlankIcon fontSize="small" />}
+              Pagamento antecipado
+            </ToggleButton>
+          </Grid>
+          <Grid item xs={12} sm={6} md={2.5}>
+            <TextField
+              label="PA (opcional)"
+              name="pa"
+              size="small"
+              value={form.pa}
+              onChange={handleChange}
+              fullWidth
+              placeholder="Nº da venda no ERP"
+            />
+          </Grid>
+
+          <Grid item xs={12} md={6}>
+            <TextField label="Endereço" name="end" size="small" value={form.end} onChange={handleChange} fullWidth required />
+          </Grid>
+          <Grid item xs={12} md={6}>
             <TextField
               label="Observação"
               name="observacao"
-              value={vendaForm.observacao}
-              onChange={handleInputChange}
+              size="small"
+              value={form.observacao}
+              onChange={handleChange}
               fullWidth
-              sx={{ fontSize: '14px' }}
+              helperText={form.cliente.trim() && !/autorizado por/i.test(form.observacao)
+                ? `"${adicionarAutorizacao('', form.cliente)}" será adicionado ao final`
+                : null}
             />
           </Grid>
+
           <Grid item xs={12}>
-            <Button type="submit" variant="contained">
-              {editingIndex !== null ? "Atualizar Venda" : "Adicionar Venda"}
-            </Button>
+            <Stack direction="row" spacing={1}>
+              <Button type="submit" variant="contained" size="small" disabled={enviando}>
+                {editando ? 'Atualizar venda' : 'Adicionar venda'}
+              </Button>
+              <Button variant="text" size="small" onClick={limparFormulario} disabled={enviando}>
+                {editando ? 'Cancelar edição' : 'Limpar'}
+              </Button>
+            </Stack>
           </Grid>
         </Grid>
-      </form>
+      </Paper>
 
-      <Box sx={{ marginTop: '1rem' }}>
-        <Button variant="outlined" onClick={() => setGroupedView(prev => !prev)}>
-          {groupedView ? "Ver Vendas do Dia Selecionado" : "Ver Vendas Agrupadas"}
-        </Button>
-      </Box>
-
-      {/* Se não houver vendas no dia selecionado, exibe mensagem informativa */}
-      {!groupedView && sales.length === 0 && (
-        <Typography variant="body1" color="text.secondary" sx={{ mt: 2 }}>
-          Nenhuma venda cadastrada ainda.
-        </Typography>
-      )}
-
-      <Box sx={{ marginTop: '2rem' }}>
-        <Typography variant="h6" sx={{ color: 'text.primary', mt: 2 }}>
+      {/* ------------------------------ Lista ------------------------------ */}
+      <Stack
+        direction={{ xs: 'column', sm: 'row' }}
+        alignItems={{ xs: 'stretch', sm: 'center' }}
+        spacing={1.5}
+        sx={{ mt: 2.5, mb: 1 }}
+      >
+        <Typography variant="h6" color="text.primary" sx={{ whiteSpace: 'nowrap' }}>
           Vendas Cadastradas
         </Typography>
-        {groupedView ? (
-          Object.entries(getGroupedSales())
-            .sort(([dataA], [dataB]) => dataA.localeCompare(dataB))
-            .map(([data_venda, vendas]) => (
-              <Box key={data_venda} sx={{ marginBottom: '2rem' }}>
-                <Typography variant="subtitle1" sx={{ color: 'text.primary', fontWeight: 'bold' }}>{data_venda}</Typography>
-                {vendas.map((venda, index) => {
-                  const key = venda.id ? venda.id : index;
-                  return (
-                    <Card key={key} sx={{ marginTop: '1rem', position: 'relative', padding: '1rem' }}>
-                      {venda.riscado ? (
-                        <Typography variant="caption" sx={{ color: 'text.primary', fontWeight: 'bold', mb: 1, display: 'block' }}>
-                          {venda.mensagem}
-                        </Typography>
-                      ) : null}
-                      <CardContent sx={venda.riscado ? { 
-                        textDecoration: 'line-through', 
-                        '& .MuiTypography-root': { 
-                          color: theme.palette.custom.strikethrough
-                        }
-                      } : {}}>
-                        <Typography variant="subtitle1" color="text.primary">{venda.cliente}</Typography>
-                        <Typography variant="body1" color="text.primary">Status: {venda.status}</Typography>
-                        <Typography variant="body1" color="text.primary">Telefone: {venda.telefone}</Typography>
-                        <Typography variant="body1" color="text.primary">Dia: {venda.dia}</Typography>
-                        <Typography variant="body1" color="text.primary">Periodo: {venda.periodo}</Typography>
-                        <Typography variant="body1" color="text.primary">Pagamento: {venda.pagamento}</Typography>
-                        <Typography variant="body1" color="text.primary">End: {venda.end}</Typography>
-                        <Typography variant="body1" color="text.primary">CPF: {venda.cpf}</Typography>
-                        <Typography variant="body1" color="text.primary">E-mail: {venda.email}</Typography>
-                        {venda.observacao && (
-                          <Typography variant="body2" color="text.secondary">
-                            Observação: {venda.observacao}
-                          </Typography>
-                        )}
-                      </CardContent>
-                      <CardActions sx={{ position: 'absolute', top: 0, right: 0, gap: 1 }}>
-                        <Tooltip title="Editar venda">
-                          <IconButton onClick={() => handleEditVenda(sales.findIndex(s => s.id === venda.id))}>
-                            <EditIcon />
-                          </IconButton>
-                        </Tooltip>
-                        <Tooltip title={venda.riscado ? "Desmarcar venda lançada" : "Marcar venda como lançada"}>
-                          <IconButton onClick={(e) => handleToggleStyle(venda.id, e)}>
-                            <FormatStrikethroughIcon />
-                          </IconButton>
-                        </Tooltip>
-                        <Tooltip title="Copiar dados da venda">
-                          <IconButton onClick={() => handleCopyVenda(venda)}>
-                            <ContentCopyIcon />
-                          </IconButton>
-                        </Tooltip>
-                      </CardActions>
-                    </Card>
-                  );
-                })}
-              </Box>
-            ))
+        <TextField
+          size="small"
+          placeholder={modoAgrupado ? 'Buscar nas datas selecionadas' : `Buscar em ${formatarDataBR(dataVenda)}`}
+          value={busca}
+          onChange={(e) => setBusca(e.target.value)}
+          sx={{ flex: 1, maxWidth: 420 }}
+          InputProps={{
+            startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>
+          }}
+        />
+        <Box sx={{ flex: 1 }} />
+        <Button variant="outlined" size="small" onClick={() => setModoAgrupado((v) => !v)}>
+          {modoAgrupado ? 'Ver vendas do dia selecionado' : 'Ver vendas agrupadas'}
+        </Button>
+      </Stack>
+
+      {modoAgrupado && (
+        <Paper variant="outlined" sx={{ p: 1.5, mb: 1 }}>
+          <Grid container spacing={1.5} alignItems="center">
+            <Grid item xs={12} md={6}>
+              <Autocomplete
+                multiple
+                size="small"
+                options={datasDisponiveis.map((d) => d.data_venda)}
+                value={datasSelecionadas}
+                onChange={(_, valor) => setDatasSelecionadas(valor)}
+                onOpen={carregarDatas}
+                noOptionsText="Nenhuma data encontrada"
+                getOptionLabel={(iso) => {
+                  const info = datasDisponiveis.find((d) => d.data_venda === iso);
+                  return `${formatarDataBR(iso)}${info ? ` (${info.total})` : ''}`;
+                }}
+                renderInput={(params) => (
+                  <TextField {...params} label="Datas" placeholder={datasSelecionadas.length ? '' : 'Todas as datas'} />
+                )}
+                disableCloseOnSelect
+                limitTags={4}
+              />
+            </Grid>
+            <Grid item xs={6} md={2}>
+              <TextField label="De" type="date" size="small" value={dataDe} onChange={(e) => setDataDe(e.target.value)} InputLabelProps={{ shrink: true }} fullWidth />
+            </Grid>
+            <Grid item xs={6} md={2}>
+              <TextField label="Até" type="date" size="small" value={dataAte} onChange={(e) => setDataAte(e.target.value)} InputLabelProps={{ shrink: true }} fullWidth />
+            </Grid>
+            <Grid item xs={12} md={2}>
+              <Button
+                size="small"
+                fullWidth
+                onClick={() => { setDatasSelecionadas([]); setDataDe(''); setDataAte(''); }}
+                disabled={!datasSelecionadas.length && !dataDe && !dataAte}
+              >
+                Limpar filtros
+              </Button>
+            </Grid>
+          </Grid>
+        </Paper>
+      )}
+
+      <Box sx={{ height: 4 }}>{carregando && <LinearProgress />}</Box>
+
+      {modoAgrupado ? (
+        <>
+          {!carregandoAgrupado && agrupado.items.length === 0 && (
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+              Nenhuma venda encontrada.
+            </Typography>
+          )}
+          {grupos.map(([data, vendas]) => (
+            <Box key={data} sx={{ mb: 2 }}>
+              <ListSubheader disableSticky sx={{ px: 0, lineHeight: '32px', bgcolor: 'transparent', fontWeight: 700, color: 'text.primary' }}>
+                {formatarDataBR(data)}
+              </ListSubheader>
+              <Divider />
+              {vendas.map(renderCard)}
+            </Box>
+          ))}
+          {agrupado.total > 0 && (
+            <Stack direction="row" spacing={1.5} alignItems="center" justifyContent="center" sx={{ my: 2 }}>
+              <Typography variant="body2" color="text.secondary">
+                Exibindo {agrupado.items.length} de {agrupado.total}
+              </Typography>
+              {agrupado.items.length < agrupado.total && (
+                <Button size="small" variant="outlined" disabled={carregandoAgrupado} onClick={() => setLimite((l) => l + PASSO_PAGINA)}>
+                  Carregar mais {Math.min(PASSO_PAGINA, agrupado.total - agrupado.items.length)}
+                </Button>
+              )}
+            </Stack>
+          )}
+        </>
+      ) : (
+        <>
+          {!carregandoDia && vendasDoDiaFiltradas.length === 0 && (
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+              {busca.trim() ? 'Nenhuma venda encontrada para a busca.' : 'Nenhuma venda cadastrada ainda.'}
+            </Typography>
+          )}
+          {vendasDoDiaFiltradas.map(renderCard)}
+        </>
+      )}
+
+      {/* Menu "Marcar venda como lançada" */}
+      <Menu anchorEl={menu.anchor} open={Boolean(menu.anchor)} onClose={fecharMenu}>
+        {menu.venda?.riscado ? (
+          [
+            <ListSubheader key="atual" sx={{ lineHeight: '28px' }}>Lançada: {menu.venda.mensagem || '—'}</ListSubheader>,
+            <MenuItem key="desmarcar" onClick={desmarcarLancada}>Desmarcar venda lançada</MenuItem>
+          ]
         ) : (
-          sales.map((venda, index) => {
-            const key = venda.id ? venda.id : index;
-            return (
-              <Card key={key} sx={{ marginTop: '1rem', position: 'relative', padding: '1rem' }}>
-                {venda.riscado ? (
-                  <Typography variant="caption" sx={{ color: 'text.primary', fontWeight: 'bold', mb: 1, display: 'block' }}>
-                    {venda.mensagem}
-                  </Typography>
-                ) : null}
-                <CardContent sx={venda.riscado ? { 
-                  textDecoration: 'line-through', 
-                  '& .MuiTypography-root': { 
-                    color: theme.palette.custom.strikethrough
-                  }
-                } : {}}>
-                  <Typography variant="subtitle1" color="text.primary">{venda.cliente}</Typography>
-                  <Typography variant="body1" color="text.primary">Status: {venda.status}</Typography>
-                  <Typography variant="body1" color="text.primary">Telefone: {venda.telefone}</Typography>
-                  <Typography variant="body1" color="text.primary">Dia: {venda.dia}</Typography>
-                  <Typography variant="body1" color="text.primary">Periodo: {venda.periodo}</Typography>
-                  <Typography variant="body1" color="text.primary">Pagamento: {venda.pagamento}</Typography>
-                  <Typography variant="body1" color="text.primary">End: {venda.end}</Typography>
-                  <Typography variant="body1" color="text.primary">CPF: {venda.cpf}</Typography>
-                  <Typography variant="body1" color="text.primary">E-mail: {venda.email}</Typography>
-                  {venda.observacao && (
-                    <Typography variant="body2" color="text.secondary">
-                      Observação: {venda.observacao}
-                    </Typography>
-                  )}
-                </CardContent>
-                <CardActions sx={{ position: 'absolute', top: 0, right: 0, gap: 1 }}>
-                  <Tooltip title="Editar venda">
-                    <IconButton onClick={() => handleEditVenda(sales.findIndex(s => s.id === venda.id))}>
-                      <EditIcon />
-                    </IconButton>
-                  </Tooltip>
-                  <Tooltip title={venda.riscado ? "Desmarcar venda lançada" : "Marcar venda como lançada"}>
-                    <IconButton onClick={(e) => handleToggleStyle(venda.id, e)}>
-                      <FormatStrikethroughIcon />
-                    </IconButton>
-                  </Tooltip>
-                  <Tooltip title="Copiar dados da venda">
-                    <IconButton onClick={() => handleCopyVenda(venda)}>
-                      <ContentCopyIcon />
-                    </IconButton>
-                  </Tooltip>
-                </CardActions>
-              </Card>
-            );
-          })
+          [
+            <ListSubheader key="titulo" sx={{ lineHeight: '28px' }}>Marcar venda como lançada</ListSubheader>,
+            ...opcoesLancamento.map((opcao) => (
+              <MenuItem key={opcao} onClick={() => selecionarOpcao(opcao)}>{opcao}</MenuItem>
+            ))
+          ]
         )}
-      </Box>
+      </Menu>
+
+      {/* Confirmação de cliente já cadastrado no dia */}
+      <Dialog open={!!duplicado} onClose={() => setDuplicado(null)}>
+        <DialogTitle>
+          {duplicado?.existente.data_venda === hojeISO() ? 'Cliente já cadastrado hoje' : 'Cliente já cadastrado nesta data'}
+        </DialogTitle>
+        <DialogContent>
+          <DialogContentText>
+            {duplicado && (
+              <>
+                <strong>{separarCliente(duplicado.existente.cliente).nome}</strong> já foi cadastrado em{' '}
+                {formatarDataBR(duplicado.existente.data_venda)} ({duplicado.existente.cliente.split(':')[0]}).
+                Tem certeza que deseja cadastrar novamente?
+              </>
+            )}
+          </DialogContentText>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDuplicado(null)}>Não, cancelar</Button>
+          <Button onClick={confirmarDuplicado} variant="contained" autoFocus>Sim, cadastrar</Button>
+        </DialogActions>
+      </Dialog>
 
       <Snackbar
-        open={snackbarOpen}
-        autoHideDuration={3000}
-        onClose={() => setSnackbarOpen(false)}
-        message="Dados copiados para o clipboard!"
+        open={aviso.aberto}
+        autoHideDuration={aviso.tipo === 'error' ? 6000 : 3000}
+        onClose={fecharAviso}
         anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
-      />
-
-      <Menu
-        anchorEl={menuAnchorEl}
-        open={Boolean(menuAnchorEl)}
-        onClose={handleMenuClose}
       >
-        {["Lançado no sistema", "Env para Jessica", "Env para Bruna", "Env para Ana", "Env para outro"].map(option => (
-          <MenuItem key={option} onClick={() => handleSelectOption(option)}>
-            {option}
-          </MenuItem>
-        ))}
-      </Menu>
+        <Alert severity={aviso.tipo} variant="filled" onClose={fecharAviso} sx={{ width: '100%' }}>
+          {aviso.msg}
+        </Alert>
+      </Snackbar>
     </Box>
   );
 };
 
-export default CadastroVendas; 
+export default CadastroVendas;

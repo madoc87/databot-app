@@ -1,70 +1,83 @@
-# Getting Started with Create React App
+# Databot App (frontend)
 
-This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
+Interface web do Databot para:
 
-## Available Scripts
+- **Campanhas**: cadastro, edição e dashboard com gráficos de resultados.
+- **Cadastro de vendas**: registro das vendas do dia e controle do lançamento delas no ERP.
+- **Configurações**: opções exibidas no menu "Marcar venda como lançada".
 
-In the project directory, you can run:
+Feito em React (Create React App) com Material UI. Os dados ficam no backend
+[databot-server](https://github.com/madoc87/databot-server), que precisa estar rodando.
 
-### `npm start`
+## Requisitos
 
-Runs the app in the development mode.\
-Open [http://localhost:3000](http://localhost:3000) to view it in your browser.
+- Node.js 20+
+- Backend `databot-server` rodando (por padrão em `http://localhost:5008`)
 
-The page will reload when you make changes.\
-You may also see any lint errors in the console.
+## Como rodar em desenvolvimento
 
-### `npm test`
+```bash
+npm install
+npm start
+```
 
-Launches the test runner in the interactive watch mode.\
-See the section about [running tests](https://facebook.github.io/create-react-app/docs/running-tests) for more information.
+A aplicação abre em [http://localhost:3008](http://localhost:3008).
 
-### `npm run build`
+As configurações de desenvolvimento ficam em `.env.development`:
 
-Builds the app for production to the `build` folder.\
-It correctly bundles React in production mode and optimizes the build for the best performance.
+| Variável            | Padrão                  | Descrição                       |
+| ------------------- | ----------------------- | ------------------------------- |
+| `PORT`              | `3008`                  | Porta do servidor de desenvolvimento |
+| `REACT_APP_API_URL` | `http://localhost:5008` | Endereço do backend             |
 
-The build is minified and the filenames include the hashes.\
-Your app is ready to be deployed!
+Para valores só da sua máquina, crie um `.env.development.local` (ignorado pelo git).
 
-See the section about [deployment](https://facebook.github.io/create-react-app/docs/deployment) for more information.
+## Build de produção
 
-### `npm run eject`
+```bash
+REACT_APP_API_URL=https://seu-backend npm run build
+```
 
-**Note: this is a one-way operation. Once you `eject`, you can't go back!**
+Os arquivos ficam na pasta `build/`. O `Dockerfile` gera essa build e a serve com Nginx na porta 80.
+Defina `REACT_APP_API_URL` no momento do build, pois o valor é embutido nos arquivos gerados.
 
-If you aren't satisfied with the build tool and configuration choices, you can `eject` at any time. This command will remove the single build dependency from your project.
+## Cadastro de vendas
 
-Instead, it will copy all the configuration files and the transitive dependencies (webpack, Babel, ESLint, etc) right into your project so you have full control over them. All of the commands except `eject` will still work, but they will point to the copied scripts so you can tweak them. At this point you're on your own.
+- **Vendas do dia**: por padrão mostra as vendas da data selecionada (formato dd/mm/aaaa).
+- **Ver vendas agrupadas**: todas as vendas, mais recentes primeiro, 30 por vez ("Carregar mais"),
+  com filtro por datas específicas ou por período (De/Até).
+- **Busca**: o campo ao lado de "Vendas Cadastradas" procura apenas no dia ou nas datas exibidas.
+- **CPF/CNPJ**: aceita só números ou com pontuação. O CPF é salvo mascarado (`000.###.###-00`);
+  é verificada apenas a quantidade de dígitos (11 para CPF, 14 para CNPJ).
+- **E-mail**: obrigatório, a menos que "Não informado" esteja marcado.
+- **Observação**: o texto "Autorizado por <primeiro nome do cliente>" é adicionado ao final automaticamente.
+- **Cliente repetido**: se o cliente já foi cadastrado na data, o sistema pede confirmação.
+- **PA**: campo opcional para o número da venda no ERP.
 
-You don't have to ever use `eject`. The curated feature set is suitable for small and middle deployments, and you shouldn't feel obligated to use this feature. However we understand that this tool wouldn't be useful if you couldn't customize it when you are ready for it.
+### Etapas de cada venda
 
-## Learn More
+| Pagamento                    | Etapas                                                      |
+| ---------------------------- | ----------------------------------------------------------- |
+| Na instalação (padrão)       | Lançada no sistema                                          |
+| Antecipado                   | Lançada no sistema → Pagamento validado → Comprovante anexado |
 
-You can learn more in the [Create React App documentation](https://facebook.github.io/create-react-app/docs/getting-started).
+Etapas pendentes aparecem em laranja; a venda fica riscada quando todas são concluídas.
+Ao marcar como lançada, o nome escolhido no menu fica gravado na venda até ela ser desmarcada,
+mesmo que a opção seja removida depois na tela de Configurações.
 
-To learn React, check out the [React documentation](https://reactjs.org/).
+## Estrutura
 
-### Code Splitting
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/code-splitting](https://facebook.github.io/create-react-app/docs/code-splitting)
-
-### Analyzing the Bundle Size
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/analyzing-the-bundle-size](https://facebook.github.io/create-react-app/docs/analyzing-the-bundle-size)
-
-### Making a Progressive Web App
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/making-a-progressive-web-app](https://facebook.github.io/create-react-app/docs/making-a-progressive-web-app)
-
-### Advanced Configuration
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/advanced-configuration](https://facebook.github.io/create-react-app/docs/advanced-configuration)
-
-### Deployment
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/deployment](https://facebook.github.io/create-react-app/docs/deployment)
-
-### `npm run build` fails to minify
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/troubleshooting#npm-run-build-fails-to-minify](https://facebook.github.io/create-react-app/docs/troubleshooting#npm-run-build-fails-to-minify)
+```
+src/
+  App.js                 Rotas e menu superior
+  api.js                 Cliente HTTP (axios) e mensagens de erro
+  theme.js, ThemeContext.js  Temas claro/escuro
+  components/VendaCard.js    Card de uma venda com as etapas
+  pages/
+    CampanhasList.js     Lista de campanhas
+    FormCampanha.js      Cadastro/edição de campanha
+    Dashboard.js         Gráficos da campanha
+    CadastroVendas.js    Cadastro e listagem de vendas
+    Configuracoes.js     Opções do menu de lançamento
+  utils/vendas.js        Datas, máscara de CPF/CNPJ, etapas, textos
+```

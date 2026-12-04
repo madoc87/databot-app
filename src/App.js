@@ -7,9 +7,11 @@ import CampanhasList from './pages/CampanhasList';
 import FormCampanha from './pages/FormCampanha';
 import Dashboard from './pages/Dashboard';
 import CadastroVendas from './pages/CadastroVendas';
+import Configuracoes from './pages/Configuracoes';
 
 import HomeOutlinedIcon from '@mui/icons-material/HomeOutlined';
 import Add from '@mui/icons-material/Add';
+import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 
 
 
@@ -39,7 +41,9 @@ function AppContent() {
       <Box 
         component="nav"
         sx={{
-          padding: '1rem',
+          padding: '0.5rem 1rem',
+          flexWrap: 'wrap',
+          gap: 1,
           borderBottom: 1,
           borderColor: 'divider',
           bgcolor: 'background.paper', // Usa a cor do fundo definida no tema para o menu
@@ -53,6 +57,7 @@ function AppContent() {
           
           <Button size='small' variant="outlined" startIcon={<Add />} component={Link} to="/adicionar" sx={{ marginRight: '1rem' }}>Adicionar Campanha</Button>
           <Button size='small' variant="outlined" component={Link} to="/vendas" sx={{ marginRight: '1rem' }}>Cadastro de Vendas</Button>
+          <Button size='small' variant="outlined" startIcon={<SettingsOutlinedIcon />} component={Link} to="/configuracoes" sx={{ marginRight: '1rem' }}>Configurações</Button>
         </div>
 
         <Box
@@ -73,6 +78,7 @@ function AppContent() {
         <Route path="/dashboard/:id" element={<Dashboard />} />
         <Route path="/vendas" element={<CadastroVendas />} />
         <Route path="/editar/:id" element={<FormCampanha />} />
+        <Route path="/configuracoes" element={<Configuracoes />} />
       </Routes>
     </Router>
     </>
